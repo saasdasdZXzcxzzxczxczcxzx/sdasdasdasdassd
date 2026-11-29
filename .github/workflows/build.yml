@@ -28,6 +28,7 @@ jobs:
 
       - name: Build
         run: |
+          chmod 0755 layout/DEBIAN/prerm
           gmake clean
           gmake package FINALPACKAGE=1
           cp packages/imgui.tipa packages/imgui.ipa
