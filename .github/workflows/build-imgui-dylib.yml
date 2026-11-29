@@ -41,13 +41,18 @@ jobs:
               UIWindow *window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
               window.windowLevel = UIWindowLevelNormal + 10;
               window.backgroundColor = [UIColor clearColor];
+              window.opaque = NO;
+              window.layer.opaque = NO;
               TSPassthroughView *root = [[TSPassthroughView alloc] initWithFrame:window.bounds];
               root.backgroundColor = [UIColor clearColor];
+              root.opaque = NO;
               UIViewController *vc = [UIViewController new];
               vc.view = root;
               window.rootViewController = vc;
 
               TSImGuiView *view = [[TSImGuiView alloc] initWithFrame:root.bounds];
+              view.opaque = NO;
+              view.backgroundColor = [UIColor clearColor];
               [view setMenuVisible:YES];
               [root addSubview:view];
 
@@ -67,9 +72,11 @@ jobs:
           }
           EOF
 
-      - name: Drop HTTP tester from demo view
+      - name: Patch demo view for a transparent background
         run: |
           sed -i '' 's/\[self drawRequestSection\];//' sources/TSImGuiView.mm
+          sed -i '' 's/_mtkView.opaque = NO;/_mtkView.opaque = NO; _mtkView.layer.opaque = NO;/' sources/TSImGuiView.mm
+          sed -i '' 's/_mtkView.backgroundColor = \[UIColor clearColor\];/_mtkView.backgroundColor = [UIColor clearColor]; ((CAMetalLayer *)_mtkView.layer).backgroundColor = [UIColor clearColor].CGColor;/' sources/TSImGuiView.mm
 
       - name: Compile dylib
         run: |
