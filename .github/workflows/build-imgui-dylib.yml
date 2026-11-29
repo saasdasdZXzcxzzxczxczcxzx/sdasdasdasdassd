@@ -24,6 +24,11 @@ jobs:
           #import <UIKit/UIKit.h>
           #import "TSImGuiView.h"
 
+          // Small floating panel: never covers the whole screen, so the host
+          // app's own background stays visible even if Metal composites opaque.
+          static const CGFloat kPanelW = 460.0;
+          static const CGFloat kPanelH = 560.0;
+
           @interface TSPassthroughView : UIView
           @end
 
@@ -38,19 +43,22 @@ jobs:
 
           static void TSInstallOverlay(void) {
               if (gOverlayWindow) return;
-              UIWindow *window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
-              window.windowLevel = UIWindowLevelNormal + 10;
+
+              CGRect frame = CGRectMake(20.0, 100.0, kPanelW, kPanelH);
+              UIWindow *window = [[UIWindow alloc] initWithFrame:frame];
+              window.windowLevel = UIWindowLevelNormal + 1;
               window.backgroundColor = [UIColor clearColor];
               window.opaque = NO;
               window.layer.opaque = NO;
-              TSPassthroughView *root = [[TSPassthroughView alloc] initWithFrame:window.bounds];
+
+              TSPassthroughView *root = [[TSPassthroughView alloc] initWithFrame:frame];
               root.backgroundColor = [UIColor clearColor];
               root.opaque = NO;
               UIViewController *vc = [UIViewController new];
               vc.view = root;
               window.rootViewController = vc;
 
-              TSImGuiView *view = [[TSImGuiView alloc] initWithFrame:root.bounds];
+              TSImGuiView *view = [[TSImGuiView alloc] initWithFrame:frame];
               view.opaque = NO;
               view.backgroundColor = [UIColor clearColor];
               [view setMenuVisible:YES];
