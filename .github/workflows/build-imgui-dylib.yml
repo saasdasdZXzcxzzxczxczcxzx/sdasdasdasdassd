@@ -88,7 +88,7 @@ jobs:
             -isysroot "$SDK" \
             -miphoneos-version-min=14.0 \
             -arch arm64 \
-            -fobjc-arc -std=c++14 -O2 \
+            -fobjc-arc -std=gnu++14 -O2 \
             -install_name @rpath/ImGuiOverlay.dylib \
             -framework Foundation -framework UIKit -framework Metal \
             -framework MetalKit -framework QuartzCore -framework CoreGraphics
