@@ -33,6 +33,16 @@ jobs:
           cp packages/imgui.tipa packages/imgui.ipa
           ls -la packages
 
+      - name: Build in-app version (sideload, no jailbreak)
+        run: |
+          cd inapp
+          gmake clean
+          gmake stage FINALPACKAGE=1
+          rm -rf Payload && mkdir Payload
+          cp -R .theos/_/Applications/ImGuiApp.app Payload/
+          zip -qry ../packages/ImGuiApp-sideload.ipa Payload
+          ls -la ../packages
+
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
@@ -41,3 +51,9 @@ jobs:
             packages/imgui.tipa
             packages/imgui.ipa
             packages/*.deb
+
+      - name: Upload sideload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: ImGuiApp-sideload
+          path: packages/ImGuiApp-sideload.ipa
