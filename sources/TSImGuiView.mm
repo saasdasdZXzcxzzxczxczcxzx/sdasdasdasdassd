@@ -101,6 +101,128 @@ static void TSPushPointer(CGPoint p, BOOL down)
     _TSPointerTail = next;
 }
 
+#pragma mark - Request tester state
+
+// Plain C buffers so ImGui can display them directly. Edited through a system
+// text prompt, because ImGui has no access to the iOS software keyboard.
+static char _TSReqURL[512]       = "http://127.0.0.1:8080/";
+static char _TSReqBody[2048]     = "{\"hello\":\"imgui\"}";
+static char _TSProxyHost[128]    = "127.0.0.1";
+static char _TSProxyPort[16]     = "8888";
+static int  _TSReqMethod         = 0;      // 0 = GET, 1 = POST
+static bool _TSUseProxy          = false;
+static bool _TSReqInFlight       = false;
+static char _TSReqStatus[256]    = "not sent yet";
+static char _TSReqResponse[8192] = "";
+
+static void TSSetCString(char *dst, size_t cap, NSString *src)
+{
+    const char *utf8 = src.UTF8String ?: "";
+    strlcpy(dst, utf8, cap);
+}
+
+static UIViewController *TSTopViewController(UIView *view)
+{
+    UIViewController *vc = view.window.rootViewController;
+    if (!vc) {
+        for (UIWindow *w in [UIApplication sharedApplication].windows) {
+            if (w.rootViewController) { vc = w.rootViewController; break; }
+        }
+    }
+    while (vc.presentedViewController) {
+        vc = vc.presentedViewController;
+    }
+    return vc;
+}
+
+// Shows a system text prompt and writes the result back into a C buffer.
+static void TSPromptEdit(UIView *host, NSString *title, char *buf, size_t cap, UIKeyboardType keyboard)
+{
+    UIViewController *presenter = TSTopViewController(host);
+    if (!presenter || presenter.presentedViewController) {
+        return;
+    }
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+                                                                   message:nil
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    NSString *current = [NSString stringWithUTF8String:buf] ?: @"";
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.text = current;
+        field.keyboardType = keyboard;
+        field.autocorrectionType = UITextAutocorrectionTypeNo;
+        field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        field.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    __weak UIAlertController *weakAlert = alert;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        NSString *text = weakAlert.textFields.firstObject.text ?: @"";
+        TSSetCString(buf, cap, text);
+    }]];
+    [presenter presentViewController:alert animated:YES completion:nil];
+}
+
+static void TSSendRequest(void)
+{
+    if (_TSReqInFlight) {
+        return;
+    }
+    NSString *urlString = [NSString stringWithUTF8String:_TSReqURL];
+    NSURL *url = [NSURL URLWithString:[urlString stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]]];
+    if (!url || !url.scheme || !url.host) {
+        strlcpy(_TSReqStatus, "bad URL", sizeof(_TSReqStatus));
+        _TSReqResponse[0] = 0;
+        return;
+    }
+
+    NSURLSessionConfiguration *config = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    config.timeoutIntervalForRequest = 10;
+    config.timeoutIntervalForResource = 15;
+    if (_TSUseProxy) {
+        NSString *host = [NSString stringWithUTF8String:_TSProxyHost];
+        NSNumber *port = @(atoi(_TSProxyPort));
+        config.connectionProxyDictionary = @{
+            @"HTTPEnable":  @YES, @"HTTPProxy":  host, @"HTTPPort":  port,
+            @"HTTPSEnable": @YES, @"HTTPSProxy": host, @"HTTPSPort": port,
+        };
+    }
+
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
+    if (_TSReqMethod == 1) {
+        request.HTTPMethod = @"POST";
+        request.HTTPBody = [[NSString stringWithUTF8String:_TSReqBody] dataUsingEncoding:NSUTF8StringEncoding];
+        [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    } else {
+        request.HTTPMethod = @"GET";
+    }
+
+    _TSReqInFlight = true;
+    strlcpy(_TSReqStatus, "sending...", sizeof(_TSReqStatus));
+    _TSReqResponse[0] = 0;
+    const CFTimeInterval started = CACurrentMediaTime();
+
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:config];
+    [[session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        const double ms = (CACurrentMediaTime() - started) * 1000.0;
+        NSString *status;
+        NSString *body = @"";
+        if (error) {
+            status = [NSString stringWithFormat:@"error: %@ (%.0f ms)", error.localizedDescription, ms];
+        } else {
+            NSInteger code = [response isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+            status = [NSString stringWithFormat:@"HTTP %ld, %lu bytes, %.0f ms", (long)code, (unsigned long)data.length, ms];
+            body = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]
+                ?: [NSString stringWithFormat:@"<%lu bytes of binary data>", (unsigned long)data.length];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            TSSetCString(_TSReqStatus, sizeof(_TSReqStatus), status);
+            TSSetCString(_TSReqResponse, sizeof(_TSReqResponse), body);
+            _TSReqInFlight = false;
+        });
+        [session finishTasksAndInvalidate];
+    }] resume];
+}
+
 #pragma mark - AX injection
 
 void TSImGuiInjectTouch(CGPoint windowPoint, NSInteger phase,
@@ -330,7 +452,7 @@ void TSImGuiInjectTouch(CGPoint windowPoint, NSInteger phase,
         // draw has published the real rect.
         CGRect bounds = CGRectIsEmpty(self.bounds) ? [UIScreen mainScreen].bounds : self.bounds;
         const CGFloat w = MIN(460.0f, bounds.size.width - 24.0f);
-        const CGFloat h = MIN(320.0f, bounds.size.height - 24.0f);
+        const CGFloat h = MIN(560.0f, bounds.size.height - 24.0f);
         _TSImGuiWindowRect = CGRectMake((bounds.size.width - w) * 0.5f,
                                         (bounds.size.height - h) * 0.5f,
                                         w, h);
@@ -538,7 +660,7 @@ void TSImGuiInjectTouch(CGPoint windowPoint, NSInteger phase,
     // Keep the window inside the screen: 460 wide does not fit a 430pt phone,
     // and the overhang put the title bar partly off-screen.
     float windowW = MIN(460.0f, io.DisplaySize.x - 24.0f);
-    float windowH = MIN(320.0f, io.DisplaySize.y - 24.0f);
+    float windowH = MIN(560.0f, io.DisplaySize.y - 24.0f);
 
     ImGuiWindow *existing = ImGui::FindWindowByName("imgui");
     if (!existing) {
@@ -586,6 +708,8 @@ void TSImGuiInjectTouch(CGPoint windowPoint, NSInteger phase,
     ImGui::Text("fb scale: %.1f", io.DisplayFramebufferScale.x);
     ImGui::Text("fpz:     %.1f", io.Framerate);
 
+    [self drawRequestSection];
+
     ImVec2 wp = ImGui::GetWindowPos();
     ImVec2 ws = ImGui::GetWindowSize();
 
@@ -603,6 +727,55 @@ void TSImGuiInjectTouch(CGPoint windowPoint, NSInteger phase,
     // Publish the window rect so hitTest can let touches outside it fall
     // through to whatever is below.
     _TSImGuiWindowRect = CGRectMake(wp.x, wp.y, ws.x, ws.y);
+}
+
+- (void)drawRequestSection
+{
+    ImGui::SeparatorText("Request");
+
+    ImGui::TextWrapped("URL: %s", _TSReqURL);
+    if (ImGui::Button("Edit URL")) {
+        TSPromptEdit(self, @"URL", _TSReqURL, sizeof(_TSReqURL), UIKeyboardTypeURL);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("localhost:8080")) {
+        strlcpy(_TSReqURL, "http://127.0.0.1:8080/", sizeof(_TSReqURL));
+    }
+
+    ImGui::RadioButton("GET", &_TSReqMethod, 0);
+    ImGui::SameLine();
+    ImGui::RadioButton("POST", &_TSReqMethod, 1);
+    if (_TSReqMethod == 1) {
+        ImGui::TextWrapped("Body: %s", _TSReqBody);
+        if (ImGui::Button("Edit body")) {
+            TSPromptEdit(self, @"POST body", _TSReqBody, sizeof(_TSReqBody), UIKeyboardTypeDefault);
+        }
+    }
+
+    ImGui::Checkbox("Use HTTP proxy", &_TSUseProxy);
+    if (_TSUseProxy) {
+        ImGui::Text("Proxy: %s:%s", _TSProxyHost, _TSProxyPort);
+        if (ImGui::Button("Edit host")) {
+            TSPromptEdit(self, @"Proxy host", _TSProxyHost, sizeof(_TSProxyHost), UIKeyboardTypeURL);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Edit port")) {
+            TSPromptEdit(self, @"Proxy port", _TSProxyPort, sizeof(_TSProxyPort), UIKeyboardTypeNumberPad);
+        }
+    }
+
+    ImGui::BeginDisabled(_TSReqInFlight);
+    if (ImGui::Button(_TSReqInFlight ? "Sending..." : "Send", ImVec2(-FLT_MIN, 0))) {
+        TSSendRequest();
+    }
+    ImGui::EndDisabled();
+
+    ImGui::TextWrapped("Status: %s", _TSReqStatus);
+    if (_TSReqResponse[0]) {
+        ImGui::BeginChild("##response", ImVec2(-FLT_MIN, 140), ImGuiChildFlags_Border);
+        ImGui::TextUnformatted(_TSReqResponse);
+        ImGui::EndChild();
+    }
 }
 
 @end
