@@ -41,10 +41,6 @@ jobs:
 
           static UIWindow *gOverlayWindow = nil;
 
-          // Force a genuinely transparent clear on every Metal frame. MTKView
-          // normally takes clearColor from the view, but CAMetalLayer can still
-          // composite it as opaque black; patching the render pass removes the
-          // alpha from the equation entirely.
           static MTLRenderPassDescriptor *(*TSOrigDescriptor)(id, SEL) = NULL;
 
           static MTLRenderPassDescriptor *TSPatchedDescriptor(id self, SEL cmd) {
@@ -93,7 +89,6 @@ jobs:
               window.hidden = NO;
               gOverlayWindow = window;
 
-              // UIKit/Metal may flip opaque back after layout; keep forcing it.
               [NSTimer scheduledTimerWithTimeInterval:0.3
                                               repeats:YES
                                                 block:^(NSTimer *timer) {
@@ -123,6 +118,24 @@ jobs:
         run: |
           sed -i '' 's/\[self drawRequestSection\];//' sources/TSImGuiView.mm
           sed -i '' 's/_mtkView.opaque = NO;/_mtkView.opaque = NO; _mtkView.layer.opaque = NO;/' sources/TSImGuiView.mm
+
+      - name: Make ImGui window background transparent
+        run: |
+          python3 - <<'PY'
+          p = 'sources/TSImGuiView.mm'
+          s = open(p).read()
+          needle = 'ImGui::StyleColorsDark();'
+          repl = '''ImGui::StyleColorsDark();
+              ImGuiStyle &st = ImGui::GetStyle();
+              st.Colors[ImGuiCol_WindowBg] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+              st.Colors[ImGuiCol_ChildBg]  = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+              st.Colors[ImGuiCol_TitleBg]  = ImVec4(0.0f, 0.0f, 0.0f, 0.35f);
+              st.Colors[ImGuiCol_TitleBgActive] = ImVec4(0.0f, 0.0f, 0.0f, 0.45f);
+              st.Colors[ImGuiCol_PopupBg]  = ImVec4(0.0f, 0.0f, 0.0f, 0.60f);'''
+          if needle in s:
+              s = s.replace(needle, repl, 1)
+          open(p, 'w').write(s)
+          PY
 
       - name: Compile dylib
         run: |
