@@ -1,0 +1,43 @@
+name: Build TIPA/IPA
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: brew install dpkg ldid make xz
+
+      - name: Setup Theos
+        run: |
+          git clone --recursive --depth 1 https://github.com/theos/theos.git "$HOME/theos"
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+
+      - name: Download iOS 16.5 SDK (with private frameworks)
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git /tmp/sdks
+          cd /tmp/sdks && git sparse-checkout set iPhoneOS16.5.sdk
+          cp -R /tmp/sdks/iPhoneOS16.5.sdk "$HOME/theos/sdks/"
+          ls "$HOME/theos/sdks"
+
+      - name: Build
+        run: |
+          gmake clean
+          gmake package FINALPACKAGE=1
+          cp packages/imgui.tipa packages/imgui.ipa
+          ls -la packages
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: imgui
+          path: |
+            packages/imgui.tipa
+            packages/imgui.ipa
+            packages/*.deb
