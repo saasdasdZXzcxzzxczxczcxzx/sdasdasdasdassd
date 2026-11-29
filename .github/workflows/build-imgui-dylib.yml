@@ -1,0 +1,102 @@
+name: Build ImGui overlay dylib
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-dylib:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download iOS 16.5 SDK
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git "$RUNNER_TEMP/sdks"
+          cd "$RUNNER_TEMP/sdks"
+          git sparse-checkout set iPhoneOS16.5.sdk
+          cp -R iPhoneOS16.5.sdk "$RUNNER_TEMP/iPhoneOS16.5.sdk"
+
+      - name: Write tweak entry point
+        run: |
+          mkdir -p tweak
+          cat > tweak/entry.mm <<'EOF'
+          #import <UIKit/UIKit.h>
+          #import "TSImGuiView.h"
+
+          @interface TSPassthroughView : UIView
+          @end
+
+          @implementation TSPassthroughView
+          - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+              UIView *hit = [super hitTest:point withEvent:event];
+              return hit == self ? nil : hit;
+          }
+          @end
+
+          static UIWindow *gOverlayWindow = nil;
+
+          static void TSInstallOverlay(void) {
+              if (gOverlayWindow) return;
+              UIWindow *window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+              window.windowLevel = UIWindowLevelNormal + 10;
+              window.backgroundColor = [UIColor clearColor];
+              TSPassthroughView *root = [[TSPassthroughView alloc] initWithFrame:window.bounds];
+              root.backgroundColor = [UIColor clearColor];
+              UIViewController *vc = [UIViewController new];
+              vc.view = root;
+              window.rootViewController = vc;
+
+              TSImGuiView *view = [[TSImGuiView alloc] initWithFrame:root.bounds];
+              [view setMenuVisible:YES];
+              [root addSubview:view];
+
+              window.hidden = NO;
+              gOverlayWindow = window;
+          }
+
+          __attribute__((constructor)) static void TSImGuiOverlayInit(void) {
+              @autoreleasepool {
+                  [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidFinishLaunchingNotification
+                                                                      object:nil
+                                                                       queue:[NSOperationQueue mainQueue]
+                                                                  usingBlock:^(NSNotification *note) {
+                      TSInstallOverlay();
+                  }];
+              }
+          }
+          EOF
+
+      - name: Drop HTTP tester from demo view
+        run: |
+          sed -i '' 's/\[self drawRequestSection\];//' sources/TSImGuiView.mm
+
+      - name: Compile dylib
+        run: |
+          SDK="$RUNNER_TEMP/iPhoneOS16.5.sdk"
+          clang++ -dynamiclib -o ImGuiOverlay.dylib \
+            tweak/entry.mm \
+            sources/TSImGuiView.mm \
+            sources/imgui/imgui.cpp \
+            sources/imgui/imgui_draw.cpp \
+            sources/imgui/imgui_tables.cpp \
+            sources/imgui/imgui_widgets.cpp \
+            sources/imgui/backends/imgui_impl_metal.mm \
+            -I sources -I sources/imgui -I sources/imgui/backends \
+            -include supports/hudapp-prefix.pch \
+            -DDISABLE_PATH_REDIRECTION \
+            -isysroot "$SDK" \
+            -miphoneos-version-min=14.0 \
+            -arch arm64 \
+            -fobjc-arc -std=c++14 -O2 \
+            -install_name @rpath/ImGuiOverlay.dylib \
+            -framework Foundation -framework UIKit -framework Metal \
+            -framework MetalKit -framework QuartzCore -framework CoreGraphics
+          file ImGuiOverlay.dylib
+          ls -lh ImGuiOverlay.dylib
+
+      - name: Upload dylib
+        uses: actions/upload-artifact@v4
+        with:
+          name: ImGuiOverlay-dylib
+          path: ImGuiOverlay.dylib
