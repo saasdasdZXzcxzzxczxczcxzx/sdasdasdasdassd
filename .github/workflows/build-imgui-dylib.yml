@@ -22,10 +22,10 @@ jobs:
           mkdir -p tweak
           cat > tweak/entry.mm <<'EOF'
           #import <UIKit/UIKit.h>
+          #import <MetalKit/MetalKit.h>
+          #import <objc/runtime.h>
           #import "TSImGuiView.h"
 
-          // Small floating panel: never covers the whole screen, so the host
-          // app's own background stays visible even if Metal composites opaque.
           static const CGFloat kPanelW = 460.0;
           static const CGFloat kPanelH = 560.0;
 
@@ -41,35 +41,74 @@ jobs:
 
           static UIWindow *gOverlayWindow = nil;
 
+          // Force a genuinely transparent clear on every Metal frame. MTKView
+          // normally takes clearColor from the view, but CAMetalLayer can still
+          // composite it as opaque black; patching the render pass removes the
+          // alpha from the equation entirely.
+          static MTLRenderPassDescriptor *(*TSOrigDescriptor)(id, SEL) = NULL;
+
+          static MTLRenderPassDescriptor *TSPatchedDescriptor(id self, SEL cmd) {
+              MTLRenderPassDescriptor *desc = TSOrigDescriptor(self, cmd);
+              MTLRenderPassColorAttachmentDescriptor *color = desc.colorAttachments[0];
+              if (color) {
+                  color.clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
+                  color.loadAction = MTLLoadActionClear;
+              }
+              return desc;
+          }
+
+          static void TSForceTransparent(UIWindow *window, UIView *root, UIView *view) {
+              window.opaque = NO;
+              window.layer.opaque = NO;
+              window.backgroundColor = [UIColor clearColor];
+              root.opaque = NO;
+              root.layer.opaque = NO;
+              root.layer.backgroundColor = [UIColor clearColor].CGColor;
+              view.opaque = NO;
+              view.layer.opaque = NO;
+              view.layer.backgroundColor = [UIColor clearColor].CGColor;
+              for (UIView *sub in view.subviews) {
+                  sub.layer.opaque = NO;
+                  sub.layer.backgroundColor = [UIColor clearColor].CGColor;
+              }
+          }
+
           static void TSInstallOverlay(void) {
               if (gOverlayWindow) return;
 
               CGRect frame = CGRectMake(20.0, 100.0, kPanelW, kPanelH);
               UIWindow *window = [[UIWindow alloc] initWithFrame:frame];
               window.windowLevel = UIWindowLevelNormal + 1;
-              window.backgroundColor = [UIColor clearColor];
-              window.opaque = NO;
-              window.layer.opaque = NO;
 
               TSPassthroughView *root = [[TSPassthroughView alloc] initWithFrame:frame];
-              root.backgroundColor = [UIColor clearColor];
-              root.opaque = NO;
               UIViewController *vc = [UIViewController new];
               vc.view = root;
               window.rootViewController = vc;
 
               TSImGuiView *view = [[TSImGuiView alloc] initWithFrame:frame];
-              view.opaque = NO;
-              view.backgroundColor = [UIColor clearColor];
               [view setMenuVisible:YES];
               [root addSubview:view];
 
+              TSForceTransparent(window, root, view);
               window.hidden = NO;
               gOverlayWindow = window;
+
+              // UIKit/Metal may flip opaque back after layout; keep forcing it.
+              [NSTimer scheduledTimerWithTimeInterval:0.3
+                                              repeats:YES
+                                                block:^(NSTimer *timer) {
+                  TSForceTransparent(window, root, view);
+              }];
           }
 
           __attribute__((constructor)) static void TSImGuiOverlayInit(void) {
               @autoreleasepool {
+                  Class mtk = NSClassFromString(@"MTKView");
+                  Method method = class_getInstanceMethod(mtk, @selector(currentRenderPassDescriptor));
+                  if (method) {
+                      TSOrigDescriptor = (MTLRenderPassDescriptor *(*)(id, SEL))method_getImplementation(method);
+                      method_setImplementation(method, (IMP)TSPatchedDescriptor);
+                  }
                   [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidFinishLaunchingNotification
                                                                       object:nil
                                                                        queue:[NSOperationQueue mainQueue]
@@ -80,11 +119,10 @@ jobs:
           }
           EOF
 
-      - name: Patch demo view for a transparent background
+      - name: Patch demo view
         run: |
           sed -i '' 's/\[self drawRequestSection\];//' sources/TSImGuiView.mm
           sed -i '' 's/_mtkView.opaque = NO;/_mtkView.opaque = NO; _mtkView.layer.opaque = NO;/' sources/TSImGuiView.mm
-          sed -i '' 's/_mtkView.backgroundColor = \[UIColor clearColor\];/_mtkView.backgroundColor = [UIColor clearColor]; ((CAMetalLayer *)_mtkView.layer).backgroundColor = [UIColor clearColor].CGColor;/' sources/TSImGuiView.mm
 
       - name: Compile dylib
         run: |
